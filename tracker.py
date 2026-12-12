@@ -80,7 +80,12 @@ def slack_api(method, payload, http="POST"):
 
 def find_ai_reply(thread_ts):
     """보낸 스레드에서 AI 추천 답글을 찾아 (ts, 게임 목록) 을 돌려준다"""
-    body = slack_api("conversations.replies", {"channel": SLACK_CHANNEL, "ts": thread_ts, "limit": 50}, http="GET")
+    q = {"channel": SLACK_CHANNEL, "ts": thread_ts, "limit": 50}
+    body = slack_api("conversations.replies", q, http="GET")
+    if not body:
+        # 글쓰기만 하던 봇이라 채널 기록을 못 읽으면 채널에 들어간 뒤 다시 읽음
+        if slack_api("conversations.join", {"channel": SLACK_CHANNEL}):
+            body = slack_api("conversations.replies", q, http="GET")
     if not body:
         return None, []
     for m in body.get("messages", []):
