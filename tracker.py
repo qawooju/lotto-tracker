@@ -91,13 +91,22 @@ def find_thread_reply(thread_ts, title):
     for m in body.get("messages", []):
         if m.get("ts") == thread_ts or title not in json.dumps(m.get("blocks", []), ensure_ascii=False):
             continue
-        games = []
+        games, name = [], ""
         for b in m.get("blocks", []):
+            if b.get("type") == "context":
+                text = b["elements"][0].get("text", "")
+                found = re.match(r"\*\d+\.\*\s*(.*)", text)
+                name = found.group(1).strip() if found else ""
+                continue
             text = b.get("text", {}).get("text", "")
-            nums = [int(x) for x in re.findall(r"`(\d+)`", text)]
+            if b.get("type") == "header":
+                nums = [int(x) for x in re.findall(r"\d+", text)]
+            else:
+                nums = [int(x) for x in re.findall(r"`(\d+)`", text)]
+                found = re.match(r"\*\d+\.\*\s*([^\n`]*)", text)
+                name = found.group(1).strip() if found else ""
             if len(nums) == 6:
-                name = re.match(r"\*\d+\.\*\s*([^\n`]*)", text)
-                games.append(((name.group(1).strip() if name else ""), nums))
+                games.append((name, nums))
         return m["ts"], games
     return None, []
 
@@ -474,17 +483,21 @@ def build_header(counter, history, next_round):
     return blocks
 
 
+def ball(n):
+    """로또 공 색 (1~10 노랑, 11~20 파랑, 21~30 빨강, 31~40 회색, 41~45 초록)"""
+    return "🟡🔵🔴⚪🟢"[min((n - 1) // 10, 4)]
+
+
 def build_games_thread(title, games, strategies, start=1):
-    """추천 게임 스레드 블록 — 게임별 개별 블록"""
+    """추천 게임 스레드 블록 — 게임마다 전략명 한 줄 + 번호는 큰 글씨(헤더)로"""
     blocks = []
     if title:
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*"}})
     for i, nums in enumerate(games):
-        if i < len(strategies) and strategies[i]:
-            text = f"*{start + i}.* {strategies[i]}\n  {format_numbers(nums)}"
-        else:
-            text = f"*{start + i}.*  {format_numbers(nums)}"
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
+        name = strategies[i] if i < len(strategies) and strategies[i] else ""
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"*{start + i}.*  {name}"}]})
+        blocks.append({"type": "header", "text": {"type": "plain_text", "emoji": True,
+                                                  "text": "    ".join(f"{ball(n)} {n}" for n in nums)}})
     return blocks
 
 
