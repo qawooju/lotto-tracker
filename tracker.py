@@ -3,8 +3,10 @@
 import json
 import os
 import random
+import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from datetime import datetime, timezone, timedelta
@@ -47,6 +49,50 @@ def api_get(url, timeout=30):
     except Exception as e:
         print(f"  API 오류: {e}")
         return None
+
+
+def slack_api(method, payload, http="POST"):
+    if http == "GET":
+        req = urllib.request.Request(
+            f"https://slack.com/api/{method}?" + urllib.parse.urlencode(payload),
+            headers={"Authorization": f"Bearer {SLACK_BOT_TOKEN}"},
+        )
+    else:
+        req = urllib.request.Request(
+            f"https://slack.com/api/{method}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "Authorization": f"Bearer {SLACK_BOT_TOKEN}",
+            },
+        )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        print(f"  Slack 오류: {e.code} {e.reason}")
+        return None
+    if not body.get("ok"):
+        print(f"  Slack API 오류({method}): {body.get('error')} {body.get('needed', '')}")
+        return None
+    return body
+
+
+def find_ai_reply(thread_ts):
+    """보낸 스레드에서 AI 추천 답글을 찾아 (ts, 게임 목록) 을 돌려준다"""
+    body = slack_api("conversations.replies", {"channel": SLACK_CHANNEL, "ts": thread_ts, "limit": 50}, http="GET")
+    if not body:
+        return None, []
+    for m in body.get("messages", []):
+        if m.get("ts") == thread_ts or "오늘 추천 번호" not in json.dumps(m.get("blocks", []), ensure_ascii=False):
+            continue
+        games = []
+        for b in m.get("blocks", []):
+            nums = [int(x) for x in re.findall(r"`(\d+)`", b.get("text", {}).get("text", ""))]
+            if len(nums) == 6:
+                games.append(nums)
+        return m["ts"], games
+    return None, []
 
 
 def slack_post(blocks, thread_ts=None):
@@ -293,8 +339,12 @@ def _fits_style(nums, need_run=False):
     return True
 
 
-def generate_ai_picks(counter, history):
-    """사주팔자 + 오늘의 운세 + 내 번호 성향 기반 추천 (1978년 음력 5월 2일생 남성, 戊午年)"""
+def generate_ai_picks(counter, history, keep=None):
+    """사주팔자 + 오늘의 운세 + 내 번호 성향 기반 추천 10게임 (1978년 음력 5월 2일생 남성, 戊午年)
+
+    keep: 이미 보낸 앞쪽 게임 - 그대로 두고 나머지만 새로 뽑는다 (보낸 메시지에 게임을 더할 때)
+    """
+    keep = keep or []
     all_numbers = list(range(1, 46))
     base = [counter.get(n, 0) + 1 for n in all_numbers]
     today = datetime.now(KST)
@@ -319,35 +369,68 @@ def generate_ai_picks(counter, history):
             w[n - 1] *= 1.5
         return w
 
+    rounds = sorted(history, key=int)
+    last = history[rounds[-1]]["numbers"]
+    prev = history[rounds[-2]]["numbers"] if len(rounds) > 1 else last
+
+    def fix_parts(parts, n_keep):
+        """분해한 부품 중 n_keep 개는 그대로, 나머지는 이웃 번호(±1)로 고쳐 끼움"""
+        out = list(parts[:n_keep])
+        out += [n + random.choice((-1, 1)) for n in parts[n_keep:]]
+        return [n for n in out if 1 <= n <= 45]
+
+    # 수리공 번호: 고장 난 걸 분해해 고치는 성향
+    def repair_last():
+        return fix_parts(random.sample(last, 4), 2)
+
+    def repair_two():
+        # 지난 두 회차를 분해해 부품을 섞어 다시 조립
+        return fix_parts(random.sample(last, 2), 1) + fix_parts(random.sample(prev, 2), 1)
+
     saju_ohaeng = [n for n in all_numbers if n % 10 in (2, 5, 7, 0)]
+    big = list(range(BOLD_MIN, 46))
+    # (이름, 가중치, 먼저 넣을 번호 함수, 연속번호 필요, 합계 확인, 큰 번호 최소 개수)
     plans = [
         ("사주팔자 (戊午년 토+화 오행 조합)",
-         weights([(saju_ohaeng, 4), (BIRTH_NUMS, 3)]), False, False),
+         weights([(saju_ohaeng, 4), (BIRTH_NUMS, 3)]), None, False, False, 1),
         ("재물운 (금 오행 + 생년월일 행운수)",
-         weights([(SAJU_WEALTH, 5), (BIRTH_NUMS, 3)]), False, False),
+         weights([(SAJU_WEALTH, 5), (BIRTH_NUMS, 3)]), None, False, False, 1),
         ("역마운 (이동·여행·차 기운 반영)",
-         weights([(HOBBY_NUMS, 5), (SAJU_CORE, 3)]), False, False),
+         weights([(HOBBY_NUMS, 5), (SAJU_CORE, 3)]), None, False, False, 1),
         # 직감 번호: 통계 무시, 오늘 기운과 내 번호에 크게 기울이고 연속번호 하나
         ("직감 번호 (오늘 기운 + 좋아하는 번호, 통계 무시)",
-         weights([(daily_nums, 8), (BIRTH_NUMS, 3)], start=[1] * 45), True, False),
+         weights([(daily_nums, 8), (BIRTH_NUMS, 3)], start=[1] * 45), None, True, False, 1),
         ("사주 종합 (오행 밸런스 + 합계 최적화)",
-         weights([(SAJU_CORE, 3), (SAJU_WEALTH, 3), (BIRTH_NUMS, 3), (HOBBY_NUMS, 2), (SAJU_CAREER, 1.5)]), False, True),
-        # 수리공 번호: 고장 난 걸 분해해 고치는 성향 - 지난 회차 번호를 분해해
-        # 잘 돈 부품 2개는 그대로 두고, 2개는 이웃 번호(±1)로 고쳐 끼우고, 내 번호 하나를 더함
-        ("수리공 번호 (지난 회차를 분해해 고쳐 씀)", None, False, False),
+         weights([(SAJU_CORE, 3), (SAJU_WEALTH, 3), (BIRTH_NUMS, 3), (HOBBY_NUMS, 2), (SAJU_CAREER, 1.5)]), None, False, True, 1),
+        ("수리공 번호 (지난 회차를 분해해 고쳐 씀)",
+         weights([(BIRTH_NUMS, 2)]), repair_last, False, False, 1),
+        ("관운·성취운 (목 오행 3·8 계열)",
+         weights([(SAJU_CAREER, 5), (BIRTH_NUMS, 2)]), lambda: [random.choice(SAJU_CAREER)], False, False, 1),
+        ("과감한 한 방 (큰 번호 3개 + 연속번호)",
+         weights([(big, 2), (BIRTH_NUMS, 2)]), None, True, False, 3),
+        ("수리공 번호 2 (지난 두 회차 부품을 섞어 다시 조립)",
+         weights([(BIRTH_NUMS, 2)]), repair_two, False, False, 1),
+        ("운 좋은 날 (2·5 둘 다 + 오늘 행운수)",
+         weights([(daily_nums, 5)]), lambda: list(FAVORITE_NUMS), False, False, 1),
     ]
 
     games, strategies = [], []
-    for name, w, need_run, check_sum in plans:
-        if w is None:
+    for idx, (name, w, seed, need_run, check_sum, min_big) in enumerate(plans):
+        strategies.append(name)
+        if idx < len(keep):
+            games.append(keep[idx])
             continue
-        nums = None
-        for _ in range(2000):
-            # 좋아하는 번호 하나를 먼저 넣고 나머지를 가중치로 뽑음
-            first = random.choice(FAVORITE_NUMS)
-            rest = [n for n in all_numbers if n != first]
-            cand = sorted([first] + _weighted_sample(rest, [w[n - 1] for n in rest], 5))
+        nums = cand = None
+        for _ in range(3000):
+            parts = seed() if seed else []
+            if not any(n in FAVORITE_NUMS for n in parts):
+                parts.append(random.choice(FAVORITE_NUMS))
+            parts = list(dict.fromkeys(parts))[:6]
+            rest = [n for n in all_numbers if n not in parts]
+            cand = sorted(parts + _weighted_sample(rest, [w[n - 1] for n in rest], 6 - len(parts)))
             if not _fits_style(cand, need_run):
+                continue
+            if sum(1 for n in cand if n >= BOLD_MIN) < min_big:
                 continue
             if check_sum and not (min_sum <= sum(cand) <= max_sum):
                 continue
@@ -355,34 +438,7 @@ def generate_ai_picks(counter, history):
                 continue
             nums = cand
             break
-        if not nums:
-            nums = cand
-        games.append(nums)
-        strategies.append(name)
-
-    last = history[max(history, key=int)]["numbers"]
-    w_fix = weights([(BIRTH_NUMS, 2)])
-    nums = None
-    for _ in range(2000):
-        parts = random.sample(last, 4)
-        keep, broken = parts[:2], parts[2:]
-        fixed = [n + random.choice((-1, 1)) for n in broken]
-        cand = keep + [n for n in fixed if 1 <= n <= 45]
-        fav = random.choice(FAVORITE_NUMS)
-        if fav not in cand:
-            cand.append(fav)
-        rest = [n for n in all_numbers if n not in cand]
-        if len(cand) < 6:
-            cand += _weighted_sample(rest, [w_fix[n - 1] for n in rest], 6 - len(cand))
-        cand = sorted(set(cand))
-        if len(cand) != 6 or not _fits_style(cand):
-            continue
-        if any(len(set(cand) & set(g)) > MAX_OVERLAP_IN_WEEK for g in games):
-            continue
-        nums = cand
-        break
-    games.append(nums or cand)
-    strategies.append("수리공 번호 (지난 회차를 분해해 고쳐 씀)")
+        games.append(nums or cand)
 
     return games, strategies
 
@@ -463,6 +519,23 @@ def main():
 
     # 다음 회차 (데이터에서 최신 회차 + 1)
     next_round = max(int(k) for k in history.keys()) + 1
+
+    # 보낸 메시지의 AI 추천 답글을 10게임으로 채워 고친다 (앞쪽 보낸 게임은 그대로)
+    update_ts = os.environ.get("UPDATE_THREAD_TS", "").strip()
+    if update_ts:
+        reply_ts, sent = find_ai_reply(update_ts)
+        if not reply_ts:
+            print("AI 추천 답글을 찾지 못함. 종료.")
+            sys.exit(1)
+        ai_games, ai_strategies = generate_ai_picks(counter, history, keep=sent)
+        for i, nums in enumerate(ai_games):
+            print(f"  AI {i + 1}: {nums}{'' if i < len(sent) else '  (추가)'}")
+        blocks = [{"type": "divider"}] + build_games_thread("오늘 추천 번호 (내 스타일)", ai_games, ai_strategies)
+        ok = slack_api("chat.update", {"channel": SLACK_CHANNEL, "ts": reply_ts, "blocks": blocks})
+        print("답글 수정 완료" if ok else "답글 수정 실패")
+        if not ok:
+            sys.exit(1)
+        return
 
     # 같은 회차는 한 번만 보낸다 (예약 실행을 여러 번 걸어 두므로)
     if state.get("last_sent_round") == next_round and os.environ.get("FORCE_SEND") != "1":

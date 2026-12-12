@@ -13,6 +13,10 @@ on:
         description: '이미 보낸 회차도 다시 보내기'
         type: boolean
         default: false
+      update_thread_ts:
+        description: '보낸 메인 메시지 ts - 그 스레드의 AI 추천 답글을 10게임으로 고침 (비우면 새로 보냄)'
+        type: string
+        default: ''
 
 concurrency:
   group: lotto
@@ -36,6 +40,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_CHANNEL: C0AK0SZ2KK5
           FORCE_SEND: ${{ inputs.force && '1' || '0' }}
+          UPDATE_THREAD_TS: ${{ inputs.update_thread_ts }}
         run: python tracker.py
 
       - name: Commit state changes
