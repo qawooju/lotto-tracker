@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
       update_thread_ts:
-        description: '보낸 메인 메시지 ts - 그 스레드의 AI 추천 답글을 10게임으로 고침 (비우면 새로 보냄)'
+        description: '보낸 메인 메시지 ts - 그 스레드의 추천 답글을 지금 구성(빈도 3 + 내 스타일 7)으로 고침 (비우면 새로 보냄)'
         type: string
         default: ''
 
