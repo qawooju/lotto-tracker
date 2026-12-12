@@ -266,134 +266,94 @@ def format_numbers(nums):
     return " \u2003".join(f"`{n}`" for n in nums)
 
 
+# 내 번호 성향 — 사주 + 좋아하는 번호 + 과감한 선택
+FAVORITE_NUMS = [2, 5]       # 좋아하는 번호 (게임마다 하나 이상)
+BOLD_MIN = 32                # 과감한 성향: 남들이 덜 고르는 큰 번호(생일 밖) 하나 이상
+SAJU_CORE = [2, 5, 7, 10]         # 본명 오행 (화+토 계열)
+SAJU_WEALTH = [4, 9, 14, 19]      # 재물운 (금 계열)
+SAJU_CAREER = [3, 8, 13, 18]      # 관운/성취운 (목 계열)
+BIRTH_NUMS = [2, 5, 7, 8, 15, 25, 35, 42]  # 생년월일 숫자 조합 (78, 5, 2)
+HOBBY_NUMS = [8, 18, 28, 38]      # 역마(이동·여행·차)
+
+
+def _has_run(nums):
+    s = sorted(nums)
+    return any(b - a == 1 for a, b in zip(s, s[1:]))
+
+
+def _fits_style(nums, need_run=False):
+    """좋아하는 번호 1~2개, 큰 번호 하나 이상, 필요하면 연속번호"""
+    fav = len(set(nums) & set(FAVORITE_NUMS))
+    if not 1 <= fav <= 2:
+        return False
+    if not any(n >= BOLD_MIN for n in nums):
+        return False
+    if need_run and not _has_run(nums):
+        return False
+    return True
+
+
 def generate_ai_picks(counter, history):
-    """사주팔자 + 오늘의 운세 기반 AI 추천 (1978년 음력 5월 2일생 남성, 戊午年)"""
-    games = []
+    """사주팔자 + 오늘의 운세 + 내 번호 성향 기반 추천 (1978년 음력 5월 2일생 남성, 戊午年)"""
     all_numbers = list(range(1, 46))
-    weights = [counter.get(n, 0) + 1 for n in all_numbers]
+    base = [counter.get(n, 0) + 1 for n in all_numbers]
     today = datetime.now(KST)
-
-    # ── 사주팔자 기반 행운 번호 ──
-    # 戊午年(무오년) = 천간 戊(토) + 지지 午(화)
-    # 오행 숫자: 화(火)=2,7 / 토(土)=5,10 / 금(金)=4,9 / 수(水)=1,6 / 목(木)=3,8
-    # 본명 오행: 토+화 → 재물운 금(4,9), 식상운 금(4,9), 관운 목(3,8)
-    SAJU_CORE = [2, 5, 7, 10]         # 본명 오행 (화+토 계열)
-    SAJU_WEALTH = [4, 9, 14, 19]      # 재물운 (금 계열)
-    SAJU_CAREER = [3, 8, 13, 18]      # 관운/성취운 (목 계열)
-
-    # 생년월일 파생 행운번호 (78, 5, 2 → 7,8,5,2 + 합산)
-    BIRTH_NUMS = [2, 5, 7, 8, 15, 25, 35, 42]  # 생년월일 숫자 조합
-
-    # 차/여행 취미 → 이동수 (驛馬) = 午의 역마: 申(8월=8계열)
-    HOBBY_NUMS = [8, 18, 28, 38]  # 역마살(이동운) 기반
 
     # 오늘의 운세 시드: 날짜 기반 행운 오프셋
     day_seed = today.year * 10000 + today.month * 100 + today.day
-    daily_offset = day_seed % 45 + 1  # 1~45
+    daily_offset = day_seed % 45 + 1
+    daily_nums = [(daily_offset + d - 1) % 45 + 1 for d in (0, 7, 14, 21, 28, 35)]
 
-    # 역대 당첨 합계 범위
     sums = [sum(d["numbers"]) for d in history.values()]
     avg_sum = sum(sums) / len(sums)
-    min_sum = int(avg_sum - 30)
-    max_sum = int(avg_sum + 30)
+    # 큰 번호를 더 넣으므로 합계 허용 범위를 위쪽으로 넓힘
+    min_sum, max_sum = int(avg_sum - 30), int(avg_sum + 45)
 
-    strategies = [
-        "사주팔자 (戊午년 토+화 오행 조합)",
-        "재물운 (금 오행 + 생년월일 행운수)",
-        "역마운 (이동·여행·차 기운 반영)",
-        "오늘의 운세 (일진 행운 오프셋)",
-        "사주 종합 (오행 밸런스 + 합계 최적화)",
+    def weights(boosts, start=None):
+        w = list(start or base)
+        for nums, mult in boosts:
+            for n in nums:
+                w[n - 1] *= mult
+        # 과감한 성향: 큰 번호 전반을 살짝 올림
+        for n in range(BOLD_MIN, 46):
+            w[n - 1] *= 1.5
+        return w
+
+    saju_ohaeng = [n for n in all_numbers if n % 10 in (2, 5, 7, 0)]
+    plans = [
+        ("사주팔자 (戊午년 토+화 오행 조합)",
+         weights([(saju_ohaeng, 4), (BIRTH_NUMS, 3)]), False, False),
+        ("재물운 (금 오행 + 생년월일 행운수)",
+         weights([(SAJU_WEALTH, 5), (BIRTH_NUMS, 3)]), False, False),
+        ("역마운 (이동·여행·차 기운 반영)",
+         weights([(HOBBY_NUMS, 5), (SAJU_CORE, 3)]), False, False),
+        # 직감 번호: 통계 무시, 오늘 기운과 내 번호에 크게 기울이고 연속번호 하나
+        ("직감 번호 (오늘 기운 + 좋아하는 번호, 통계 무시)",
+         weights([(daily_nums, 8), (BIRTH_NUMS, 3)], start=[1] * 45), True, False),
+        ("사주 종합 (오행 밸런스 + 합계 최적화)",
+         weights([(SAJU_CORE, 3), (SAJU_WEALTH, 3), (BIRTH_NUMS, 3), (HOBBY_NUMS, 2), (SAJU_CAREER, 1.5)]), False, True),
     ]
 
-    for idx in range(5):
-        attempts = 0
-        while attempts < 200:
-            attempts += 1
-
-            if idx == 0:
-                # 사주팔자: 본명 오행(화+토) 숫자 우선
-                saju_w = weights[:]
-                for n in all_numbers:
-                    if n in SAJU_CORE or n % 10 in [2, 5, 7, 0]:
-                        saju_w[n - 1] *= 3
-                    if n in BIRTH_NUMS:
-                        saju_w[n - 1] *= 2
-                nums = sorted(random.choices(all_numbers, weights=saju_w, k=6))
-                if len(set(nums)) != 6:
-                    continue
-                nums = sorted(set(nums))[:6]
-
-            elif idx == 1:
-                # 재물운: 금 오행(4,9계열) + 생년월일 수
-                pool = list(set(SAJU_WEALTH + BIRTH_NUMS))
-                pool = [n for n in pool if 1 <= n <= 45]
-                if len(pool) < 4:
-                    pool = SAJU_WEALTH[:]
-                picks = random.sample(pool, min(4, len(pool)))
-                remaining = [n for n in all_numbers if n not in picks]
-                rem_w = [weights[n - 1] for n in remaining]
-                extras = random.choices(remaining, weights=rem_w, k=6 - len(picks))
-                nums = sorted(set(picks + extras))
-                if len(nums) != 6:
-                    continue
-
-            elif idx == 2:
-                # 역마운(이동/여행/차): 역마 숫자(8계열) + 오행 조합
-                hobby_w = weights[:]
-                for n in all_numbers:
-                    if n in HOBBY_NUMS:
-                        hobby_w[n - 1] *= 4
-                    if n in SAJU_CORE:
-                        hobby_w[n - 1] *= 2
-                # 반드시 역마 숫자 1개 이상 포함
-                must = random.choice(HOBBY_NUMS)
-                picks = [must]
-                remaining = [n for n in all_numbers if n != must]
-                rem_w = [hobby_w[n - 1] for n in remaining]
-                extras = random.choices(remaining, weights=rem_w, k=5)
-                nums = sorted(set(picks + extras))
-                if len(nums) != 6:
-                    continue
-
-            elif idx == 3:
-                # 오늘의 운세: 일진 기반 오프셋 적용
-                lucky_base = [daily_offset]
-                for delta in [7, 14, 21, 28, 35]:
-                    n = (daily_offset + delta - 1) % 45 + 1
-                    lucky_base.append(n)
-                # 행운 번호에 가중치 부여
-                daily_w = weights[:]
-                for n in lucky_base:
-                    daily_w[n - 1] *= 3
-                for n in BIRTH_NUMS:
-                    if 1 <= n <= 45:
-                        daily_w[n - 1] *= 2
-                nums = sorted(random.choices(all_numbers, weights=daily_w, k=6))
-                if len(set(nums)) != 6:
-                    continue
-                nums = sorted(set(nums))[:6]
-
-            elif idx == 4:
-                # 사주 종합: 오행 밸런스 + 합계 최적화
-                balanced_w = weights[:]
-                for n in all_numbers:
-                    if n in SAJU_CORE:
-                        balanced_w[n - 1] *= 2
-                    if n in SAJU_WEALTH:
-                        balanced_w[n - 1] *= 2
-                    if n in BIRTH_NUMS:
-                        balanced_w[n - 1] *= 2
-                    if n in HOBBY_NUMS:
-                        balanced_w[n - 1] *= 1.5
-                nums = sorted(random.choices(all_numbers, weights=balanced_w, k=6))
-                if len(set(nums)) != 6:
-                    continue
-                nums = sorted(set(nums))[:6]
-                if not (min_sum <= sum(nums) <= max_sum):
-                    continue
-
-            games.append(nums)
+    games, strategies = [], []
+    for name, w, need_run, check_sum in plans:
+        nums = None
+        for _ in range(2000):
+            # 좋아하는 번호 하나를 먼저 넣고 나머지를 가중치로 뽑음
+            first = random.choice(FAVORITE_NUMS)
+            rest = [n for n in all_numbers if n != first]
+            cand = sorted([first] + _weighted_sample(rest, [w[n - 1] for n in rest], 5))
+            if not _fits_style(cand, need_run):
+                continue
+            if check_sum and not (min_sum <= sum(cand) <= max_sum):
+                continue
+            if any(len(set(cand) & set(g)) > MAX_OVERLAP_IN_WEEK for g in games):
+                continue
+            nums = cand
             break
+        if not nums:
+            nums = cand
+        games.append(nums)
+        strategies.append(name)
 
     return games, strategies
 
@@ -475,6 +435,11 @@ def main():
     # 다음 회차 (데이터에서 최신 회차 + 1)
     next_round = max(int(k) for k in history.keys()) + 1
 
+    # 같은 회차는 한 번만 보낸다 (예약 실행을 여러 번 걸어 두므로)
+    if state.get("last_sent_round") == next_round and os.environ.get("FORCE_SEND") != "1":
+        print(f"제{next_round}회 추천은 이미 보냄. 종료.")
+        return
+
     # 추천 번호 생성
     print("\n[빈도 기반 추천]")
     recent_weeks = state.get("recent_picks", [])
@@ -511,6 +476,7 @@ def main():
     state["history"] = history
     state["recent_picks"] = (recent_weeks + [freq_games])[-RECENT_WEEKS:]
     state["last_run"] = now_kst.isoformat()
+    state["last_sent_round"] = next_round
     save_state(state)
     print("상태 저장 완료")
     print("완료.")

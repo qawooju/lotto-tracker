@@ -2,9 +2,21 @@ name: Lotto Tracker
 
 on:
   schedule:
-    # 매주 토요일 오전 11:30 KST 목표 (2h 딜레이 보정)
+    # 토요일 09:30 KST 부터 2시간 간격 - 예약 실행이 몇 시간씩 밀리거나 빠지는 것 대비 (회차당 한 번만 보냄)
     - cron: '30 0 * * 6'
+    - cron: '30 2 * * 6'
+    - cron: '30 4 * * 6'
+    - cron: '30 6 * * 6'
   workflow_dispatch:
+    inputs:
+      force:
+        description: '이미 보낸 회차도 다시 보내기'
+        type: boolean
+        default: false
+
+concurrency:
+  group: lotto
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -23,6 +35,7 @@ jobs:
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_CHANNEL: C0AK0SZ2KK5
+          FORCE_SEND: ${{ inputs.force && '1' || '0' }}
         run: python tracker.py
 
       - name: Commit state changes
