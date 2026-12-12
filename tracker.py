@@ -474,16 +474,16 @@ def build_header(counter, history, next_round):
     return blocks
 
 
-def build_games_thread(title, games, strategies):
+def build_games_thread(title, games, strategies, start=1):
     """추천 게임 스레드 블록 — 게임별 개별 블록"""
     blocks = []
     if title:
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*"}})
     for i, nums in enumerate(games):
         if i < len(strategies) and strategies[i]:
-            text = f"*{i + 1}.* {strategies[i]}\n  {format_numbers(nums)}"
+            text = f"*{start + i}.* {strategies[i]}\n  {format_numbers(nums)}"
         else:
-            text = f"*{i + 1}.*  {format_numbers(nums)}"
+            text = f"*{start + i}.*  {format_numbers(nums)}"
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
     return blocks
 
@@ -535,7 +535,7 @@ def main():
         ok = slack_api("chat.update", {"channel": SLACK_CHANNEL, "ts": freq_ts,
                                        "blocks": build_games_thread("빈도 기반 추천 (통계 분석)", freq_games, freq_strategies)})
         ok = ok and slack_api("chat.update", {"channel": SLACK_CHANNEL, "ts": ai_ts,
-                                              "blocks": [{"type": "divider"}] + build_games_thread("오늘 추천 번호 (내 스타일)", ai_games, ai_strategies)})
+                                              "blocks": [{"type": "divider"}] + build_games_thread("오늘 추천 번호 (내 스타일)", ai_games, ai_strategies, start=NUM_GAMES + 1)})
         print("답글 수정 완료" if ok else "답글 수정 실패")
         if not ok:
             sys.exit(1)
@@ -574,7 +574,7 @@ def main():
     print("  스레드: 빈도 기반 추천")
 
     # 3) AI 추천 스레드
-    ai_blocks = build_games_thread("오늘 추천 번호 (내 스타일)", ai_games, ai_strategies)
+    ai_blocks = build_games_thread("오늘 추천 번호 (내 스타일)", ai_games, ai_strategies, start=NUM_GAMES + 1)
     slack_post([{"type": "divider"}] + ai_blocks, thread_ts=ts)
     print("  스레드: AI 추천")
 
