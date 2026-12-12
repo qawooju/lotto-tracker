@@ -332,10 +332,15 @@ def generate_ai_picks(counter, history):
          weights([(daily_nums, 8), (BIRTH_NUMS, 3)], start=[1] * 45), True, False),
         ("사주 종합 (오행 밸런스 + 합계 최적화)",
          weights([(SAJU_CORE, 3), (SAJU_WEALTH, 3), (BIRTH_NUMS, 3), (HOBBY_NUMS, 2), (SAJU_CAREER, 1.5)]), False, True),
+        # 수리공 번호: 고장 난 걸 분해해 고치는 성향 - 지난 회차 번호를 분해해
+        # 잘 돈 부품 2개는 그대로 두고, 2개는 이웃 번호(±1)로 고쳐 끼우고, 내 번호 하나를 더함
+        ("수리공 번호 (지난 회차를 분해해 고쳐 씀)", None, False, False),
     ]
 
     games, strategies = [], []
     for name, w, need_run, check_sum in plans:
+        if w is None:
+            continue
         nums = None
         for _ in range(2000):
             # 좋아하는 번호 하나를 먼저 넣고 나머지를 가중치로 뽑음
@@ -354,6 +359,30 @@ def generate_ai_picks(counter, history):
             nums = cand
         games.append(nums)
         strategies.append(name)
+
+    last = history[max(history, key=int)]["numbers"]
+    w_fix = weights([(BIRTH_NUMS, 2)])
+    nums = None
+    for _ in range(2000):
+        parts = random.sample(last, 4)
+        keep, broken = parts[:2], parts[2:]
+        fixed = [n + random.choice((-1, 1)) for n in broken]
+        cand = keep + [n for n in fixed if 1 <= n <= 45]
+        fav = random.choice(FAVORITE_NUMS)
+        if fav not in cand:
+            cand.append(fav)
+        rest = [n for n in all_numbers if n not in cand]
+        if len(cand) < 6:
+            cand += _weighted_sample(rest, [w_fix[n - 1] for n in rest], 6 - len(cand))
+        cand = sorted(set(cand))
+        if len(cand) != 6 or not _fits_style(cand):
+            continue
+        if any(len(set(cand) & set(g)) > MAX_OVERLAP_IN_WEEK for g in games):
+            continue
+        nums = cand
+        break
+    games.append(nums or cand)
+    strategies.append("수리공 번호 (지난 회차를 분해해 고쳐 씀)")
 
     return games, strategies
 
@@ -468,7 +497,7 @@ def main():
     print("  스레드: 빈도 기반 추천")
 
     # 3) AI 추천 스레드
-    ai_blocks = build_games_thread("오늘 추천 번호", ai_games, [])
+    ai_blocks = build_games_thread("오늘 추천 번호 (내 스타일)", ai_games, ai_strategies)
     slack_post([{"type": "divider"}] + ai_blocks, thread_ts=ts)
     print("  스레드: AI 추천")
 
