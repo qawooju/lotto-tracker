@@ -95,16 +95,16 @@ def find_thread_reply(thread_ts, title):
         for b in m.get("blocks", []):
             if b.get("type") == "context":
                 text = b["elements"][0].get("text", "")
-                found = re.match(r"\*\d+\.\*\s*(.*)", text)
-                name = found.group(1).strip() if found else ""
-                continue
-            text = b.get("text", {}).get("text", "")
+            else:
+                text = b.get("text", {}).get("text", "")
             if b.get("type") == "header":
                 nums = [int(x) for x in re.findall(r"\d+", text)]
             else:
                 nums = [int(x) for x in re.findall(r"`(\d+)`", text)]
-                found = re.match(r"\*\d+\.\*\s*([^\n`]*)", text)
-                name = found.group(1).strip() if found else ""
+                # 전략명 줄: "*4.  이름*" (지금) / "*4.*  이름" (예전, 번호가 같은 블록에 있음)
+                first = text.split("\n")[0]
+                if re.match(r"\*?\d+\.", first):
+                    name = re.sub(r"^\*?\d+\.\*?\s*", "", first).strip().rstrip("*").strip()
             if len(nums) == 6:
                 games.append((name, nums))
         return m["ts"], games
@@ -461,23 +461,16 @@ def build_header(counter, history, next_round):
 
     # 상위 10 핫넘버
     top10 = counter.most_common(10)
-    hot_str = ", ".join(f"*{n}*({c}회)" for n, c in top10)
+    hot_str = "   ".join(f"{ball(n)} *{n}* ({c}회)" for n, c in top10)
 
     blocks = [
         {"type": "header", "text": {"type": "plain_text", "text": f"로또 번호 추천 (제{next_round}회) | {_d}"}},
         {"type": "divider"},
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": (
-                    f"*최근 당첨번호* (제{latest_rnd}회, {latest_date})\n"
-                    f"{format_numbers(latest_nums)} + `{latest_data['bonus']}`\n\n"
-                    f"*최다 출현 TOP 10* ({len(history)}회차 분석)\n"
-                    f"{hot_str}"
-                ),
-            },
-        },
+        {"type": "section", "text": {"type": "mrkdwn", "text": f"*최근 당첨번호* (제{latest_rnd}회, {latest_date})"}},
+        {"type": "header", "text": {"type": "plain_text", "emoji": True, "text": (
+            "    ".join(f"{ball(n)} {n}" for n in latest_nums)
+            + f"    +  {ball(latest_data['bonus'])} {latest_data['bonus']}")}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": f"*최다 출현 TOP 10* ({len(history)}회차 분석)\n{hot_str}"}},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": "상세 추천은 스레드를 확인해주세요"}]},
     ]
     return blocks
@@ -495,7 +488,7 @@ def build_games_thread(title, games, strategies, start=1):
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*"}})
     for i, nums in enumerate(games):
         name = strategies[i] if i < len(strategies) and strategies[i] else ""
-        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"*{start + i}.*  {name}"}]})
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*{start + i}.  {name}*"}})
         blocks.append({"type": "header", "text": {"type": "plain_text", "emoji": True,
                                                   "text": "    ".join(f"{ball(n)} {n}" for n in nums)}})
     return blocks
@@ -549,7 +542,9 @@ def main():
                                        "blocks": build_games_thread("빈도 기반 추천 (통계 분석)", freq_games, freq_strategies)})
         ok = ok and slack_api("chat.update", {"channel": SLACK_CHANNEL, "ts": ai_ts,
                                               "blocks": [{"type": "divider"}] + build_games_thread("오늘 추천 번호 (내 스타일)", ai_games, ai_strategies, start=NUM_GAMES + 1)})
-        print("답글 수정 완료" if ok else "답글 수정 실패")
+        ok = ok and slack_api("chat.update", {"channel": SLACK_CHANNEL, "ts": update_ts,
+                                              "blocks": build_header(counter, history, next_round)})
+        print("메시지 수정 완료" if ok else "메시지 수정 실패")
         if not ok:
             sys.exit(1)
         return
